@@ -1,0 +1,58 @@
+#!/bin/sh
+# Unified DX-LR30 transceiver utility
+PSK="LORA_SPH_915:"
+HOST="/dev/ttyUSB0"
+
+usage() 
+{
+    cat << EOF
+Usage:
+       $0 config {pi|host}
+       $0 tx [0-3]
+EOF
+    exit 1
+}
+
+
+configure() 
+{
+    DEV="$1"
+    if [ ! -e "$DEV" ]; then
+        echo "Error: $DEV not found"
+        exit 1
+    fi
+    
+    stty -F "$DEV" 9600 raw -echo
+    
+    if [ $? -ne 0 ]; then
+        echo "Error: failed to configure $DEV"
+        exit 1
+    fi
+}
+
+case "$1" in
+    config)
+        case "$2" in
+            pi)   DEV="/dev/ttyAMA0" ;;
+            host) DEV="$HOST"        ;;
+            *)                 usage ;;
+        esac
+        
+        configure "$DEV"
+        echo "Configured $DEV ($2) to 9600 baud raw mode"
+    ;;
+    tx)
+        CMD="$2"
+        case "$CMD" in
+            0|1|2|3) ;;
+            *) usage ;;
+        esac
+        
+        configure "$HOST"
+        printf "%s%s\n" "$PSK" "$CMD" > "$HOST"
+        echo "Transmitted '${PSK}${CMD}' via $HOST"
+    ;;
+    *)
+        usage
+    ;;
+esac
