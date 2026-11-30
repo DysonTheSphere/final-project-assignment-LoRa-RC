@@ -14,12 +14,13 @@
 #define USE_LORA_CHAR_DEVICE 0
 #endif
 
+#define PSK              "LORA_SPH_915:"
+#define PSK_LEN          (sizeof(PSK) - 1)
+
 #if USE_LORA_CHAR_DEVICE
     #define FILE_PATH        "/dev/lorarc"
-    #define PSK              "LORA_SPH_915:"
-    #define PSK_LEN          (sizeof(PSK) - 1)
 #else
-    #define FILE_PATH        "/tmp/lorarc_cmd"
+    #define FILE_PATH        "/dev/ttyAMA0"
 #endif
 
 #define CONSUMER             "lorarc"
@@ -48,22 +49,11 @@ int main(void)
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGINT, &sa, NULL);
     
-#if !(USE_LORA_CHAR_DEVICE)
-    unlink(FILE_PATH);
-    if (mkfifo(FILE_PATH, 0666) < 0) 
-    {
-        syslog(LOG_ERR, "mkfifo failed: %m");
-        return 1;
-    }    
-#endif
-    int cmd_fd = open(FILE_PATH, O_RDONLY);
+    int cmd_fd = open(FILE_PATH, O_RDONLY | O_NOCTTY);
     if (cmd_fd < 0) 
     {
         syslog(LOG_ERR, "open %s failed: %m", FILE_PATH);
-#if !(USE_LORA_CHAR_DEVICE)
-        // Prevent deletion of the char device
-        unlink(FILE_PATH);
-#endif
+
         return 1;
     }
     
@@ -93,18 +83,19 @@ int main(void)
     }
         
     syslog(LOG_INFO, "lorarc daemon started (states [0-3]: Red MSB, Green LSB)");
-        
-#if (USE_LORA_CHAR_DEVICE)
+#if USE_LORA_CHAR_DEVICE
     // Just enough room for the PSK, null terminator, and command!    
     char buf[PSK_LEN + 2];
 #else
-    char buf[2];
+    // There is also a newline!
+    char buf[PSK_LEN + 3];
 #endif
         
     while (!got_sig) 
     {
-        ssize_t n = read(cmd_fd, buf, sizeof(buf) - 1);
-        if (n == -1) 
+#if USE_LORA_CHAR_DEVICE
+        ssize_t bytes = read(cmd_fd, buf, sizeof(buf) - 1);
+        if (bytes == -1) 
         {
             if (errno == EINTR)
                 break;
@@ -114,39 +105,40 @@ int main(void)
         }
             
         // EOF
-        if (!n)
+        if (!bytes)
+            continue; 
+        
+#else
+        size_t bytes = 0;
+        while (bytes < sizeof(buf) - 1 && !got_sig)
         {
-#if !(USE_LORA_CHAR_DEVICE)
-            // On EOF pipe is closed and should be reopened
-            close(cmd_fd);
-            cmd_fd = open(FILE_PATH, O_RDONLY);
-            if (cmd_fd < 0)
+            ssize_t n = read(cmd_fd, buf + bytes, (sizeof(buf) - 1) - bytes);
+            if (n <= 0)
             {
-                if (errno == EINTR)
-                    break;
+                if (n < 0 && errno != EINTR)
+                    syslog(LOG_ERR, "read failed: %m");
                 
-                syslog(LOG_ERR, "reopen %s failed: %m", FILE_PATH);
                 break;
             }
-#endif
-            // Go back to blocking on read()
-            continue;
+            bytes += n;
         }
-            
+        if (got_sig)
+            break;
+        if (bytes < sizeof(buf) - 1)
+            continue;
+        
+#endif
         // Append a null terminator
-        buf[n] = '\0';
+        buf[bytes] = '\0';
         char cmd_char = '\0'; 
-#if USE_LORA_CHAR_DEVICE
+        
         // PSK is present and valid
-        if ((size_t)n > PSK_LEN && strncmp(buf, PSK, PSK_LEN) == 0)
+        if (strlen(buf) > PSK_LEN && strncmp(buf, PSK, PSK_LEN) == 0)
             cmd_char = buf[PSK_LEN];
         else
             syslog(LOG_WARNING, "Rejected frame with invalid PSK");
-#else
-        // No PSK so the first char is the command
-        cmd_char = buf[0];
-#endif
-        // Implicit C ASCII '0'-'3' mapped to 48-51 see
+
+        // C ASCII '0'-'3' mapped to 48-51
         uint8_t num = (uint8_t)(cmd_char - '0');
         
         // Values less than '0' in ASCII will wrap to be greater than 3 after parsing as unsigned
@@ -179,10 +171,6 @@ int main(void)
         gpiod_chip_close(chip0);
         gpiod_chip_close(chip1);
         close(cmd_fd);
-        
-#if !(USE_LORA_CHAR_DEVICE)
-        unlink(FILE_PATH);
-#endif
         
         syslog(LOG_INFO, "lorarc daemon stopped");
         closelog();
