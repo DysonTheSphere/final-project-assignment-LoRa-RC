@@ -11,7 +11,7 @@
 #include <string.h>
 
 #ifndef USE_LORA_CHAR_DEVICE
-#define USE_LORA_CHAR_DEVICE 0
+#define USE_LORA_CHAR_DEVICE 1
 #endif
 
 #define PSK              "LORA_SPH_915:"
